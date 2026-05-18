@@ -18,8 +18,7 @@ def black_scholes_call(S, K, T, r, sigma):
     
     call_price = S * norm.cdf(d1) - K * np.exp(-r * T) * norm.cdf(d2)
     delta = norm.cdf(d1)
-    theta = (- (S * norm.pdf(d1) * sigma) / (2 * np.sqrt(T)) 
-             - r * K * np.exp(-r * T) * norm.cdf(d2)) / 365 
+    theta = (- (S * norm.pdf(d1) * sigma) / (2 * np.sqrt(T)) - r * K * np.exp(-r * T) * norm.cdf(d2)) / 365 
     
     return call_price, delta, theta
 
@@ -118,14 +117,4 @@ target_theoretical, target_delta, target_theta = black_scholes_call(target_stock
 
 # Performance Math
 breakeven_at_expiry = selected_strike + market_ask_premium
-net_pnl_per_contract = (target_theoretical - market_ask_premium) * 100
-
-# Analytical Probability of Profit Calculation
-d1_be = (np.log(current_stock_price / breakeven_at_expiry) + (r_rate + (market_iv ** 2) / 2) * T_entry) / (market_iv * np.sqrt(T_entry))
-prob_of_profit = norm.cdf(d1_be) * 100
-
-# --- MAIN DASHBOARD VIEW ---
-st.header(f"📊 Dashboard Analysis for {ticker_input} ${selected_strike} Call (Exp: {selected_expiry})")
-
-col1, col2, col3, col4 = st.columns(4)
-col1.metric("Simulated P&L
+net_pnl_
