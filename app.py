@@ -30,9 +30,9 @@ st.title("🦅 Live Options Analytics Engine (Powered by Yahoo Finance)")
 st.sidebar.header("🔍 Market Data Pull")
 ticker_input = st.sidebar.text_input("Enter Ticker Symbol", "AAPL").upper().strip()
 
-# --- FETCH CORE LIVE STOCK DATA (UPGRADED FOR CLOUD RESILIENCY) ---
+# --- FETCH CORE LIVE STOCK DATA (FIXED SERIALIZATION CACHE) ---
 @st.cache_data(ttl=60)
-def fetch_stock_data(symbol):
+def fetch_basic_market_data(symbol):
     try:
         tk = yf.Ticker(symbol)
         
@@ -47,14 +47,14 @@ def fetch_stock_data(symbol):
                 price = None
                 
         expirations = tk.options
-        return tk, price, expirations
+        return price, expirations
     except Exception:
-        return None, None, None
+        return None, None
 
-ticker_obj, current_stock_price, expiry_dates = fetch_stock_data(ticker_input)
+current_stock_price, expiry_dates = fetch_basic_market_data(ticker_input)
 
 # Fallback gate to catch missing or throttled API returns
-if ticker_obj is None or current_stock_price is None or not expiry_dates:
+if current_stock_price is None or not expiry_dates:
     st.error(f"⚠️ Yahoo Finance throttled or couldn't find active options data for '{ticker_input}'.")
     st.info("💡 Tip: Try a highly liquid benchmark ticker like **AAPL**, **TSLA**, or **SPY** to clear the connection pipeline, or try refreshing your app screen in a few moments.")
     st.stop()
@@ -70,16 +70,17 @@ today = datetime.now()
 days_to_exp = max((expiry_dt - today).days, 1)
 st.sidebar.caption(f"Days to Expiration: {days_to_exp} days")
 
-# Fetch Chain Data for selected expiry
+# Fetch Chain Data for selected expiry (Fixed to return pandas Dataframe, which caches perfectly)
 @st.cache_data(ttl=60)
-def fetch_options_chain(tk_obj, expiry):
+def fetch_options_chain_df(symbol, expiry):
     try:
-        chains = tk_obj.option_chain(expiry)
+        tk = yf.Ticker(symbol)
+        chains = tk.option_chain(expiry)
         return chains.calls
     except Exception:
         return None
 
-calls_df = fetch_options_chain(ticker_obj, selected_expiry)
+calls_df = fetch_options_chain_df(ticker_input, selected_expiry)
 
 if calls_df is None or calls_df.empty:
     st.error(f"Could not load the options chain matrix for {selected_expiry}. The data feed may be temporarily restricted.")
@@ -117,4 +118,78 @@ target_theoretical, target_delta, target_theta = black_scholes_call(target_stock
 
 # Performance Math
 breakeven_at_expiry = selected_strike + market_ask_premium
-net_pnl_
+net_pnl_per_contract = (target_theoretical - market_ask_premium) * 100
+
+# Analytical Probability of Profit Calculation
+d1_be = (np.log(current_stock_price / breakeven_at_expiry) + (r_rate + (market_iv ** 2) / 2) * T_entry) / (market_iv * np.sqrt(T_entry))
+prob_of_profit = norm.cdf(d1_be) * 100
+
+# --- MAIN DASHBOARD VIEW ---
+st.header(f"📊 Dashboard Analysis for {ticker_input} ${selected_strike} Call (Exp: {selected_expiry})")
+
+col1, col2, col3, col4 = st.columns(4)
+
+# Keep this entirely on one row to avoid split-string formatting issues on GitHub:
+col1.metric("Simulated P&L (per contract)", f"${net_pnl_per_contract:,.2f}", delta=f"${net_pnl_per_contract:,.2f}" if net_pnl_per_contract >= 0 else f"${net_pnl_per_contract:,.2f}")
+
+col2.metric("Probability of Profit (POP)", f"{prob_of_profit:.1f}%")
+col3.metric("Live Market Ask (Premium)", f"${market_ask_premium:.2f}")
+col4.metric("Market Implied Volatility (IV)", f"{market_iv*100:.1f}%")
+
+st.markdown("---")
+
+# Generate Matrix Coordinate Systems
+price_range = np.linspace(current_stock_price * 0.85, current_stock_price * 1.2, 15)
+time_range = np.linspace(days_to_exp, 0, 10)
+
+tab1, tab2 = st.tabs(["📈 Growth (Price vs. Time Matrix)", "🌪️ Volatility Crush/Spike Simulation"])
+
+with tab1:
+    st.subheader("Growth Matrix: Profit Dynamics Across Asset Price & Time")
+    st.caption("This interactive heatmap models the exact non-linear relationship between underlying growth and time decay.")
+    
+    z_pnl = []
+    for p in price_range:
+        row = []
+        for t in time_range:
+            t_years = t / 365.0
+            theoretical, _, _ = black_scholes_call(p, selected_strike, t_years, r_rate, simulated_iv)
+            pnl = (theoretical - market_ask_premium) * 100
+            row.append(pnl)
+        z_pnl.append(row)
+        
+    fig_price_time = go.Figure(data=go.Heatmap(
+        z=z_pnl,
+        x=[f"{int(t)} DTE" for t in time_range],
+        y=np.round(price_range, 2),
+        colorscale='RdYlGn',
+        zmid=0
+    ))
+    fig_price_time.update_layout(xaxis_title="Time Remaining (Theta Decay)", yaxis_title="Underlying Stock Price (Growth)")
+    st.plotly_chart(fig_price_time, use_container_width=True)
+
+with tab2:
+    st.subheader("Volatility Matrix: IV Fluctuations vs. Time Decay")
+    st.caption("This view maps out how changes in Implied Volatility (Vega) impact option values as time passes (assumes asset price remains constant at your target price).")
+    
+    iv_range = np.linspace(max(0.05, market_iv - 0.2), market_iv + 0.3, 15)
+    
+    z_iv = []
+    for iv in iv_range:
+        row = []
+        for t in time_range:
+            t_years = t / 365.0
+            theoretical, _, _ = black_scholes_call(target_stock_price, selected_strike, t_years, r_rate, iv)
+            pnl = (theoretical - market_ask_premium) * 100
+            row.append(pnl)
+        z_iv.append(row)
+        
+    fig_iv_time = go.Figure(data=go.Heatmap(
+        z=z_iv,
+        x=[f"{int(t)} DTE" for t in time_range],
+        y=[f"{int(iv*100)}%" for iv in iv_range],
+        colorscale='RdYlGn',
+        zmid=0
+    ))
+    fig_iv_time.update_layout(xaxis_title="Time Remaining (Theta Decay)", yaxis_title="Implied Volatility (IV Shift)")
+    st.plotly_chart(fig_iv_time, use_container_width=True)
